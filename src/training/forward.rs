@@ -1118,6 +1118,7 @@ pub fn forward_eval<I: Backend>(
         param_overrides,
         None,
         None,
+        None,
     );
     scatter_add_by_group(
         runoff,
@@ -1151,6 +1152,7 @@ pub fn forward_eval_reaches<I: Backend>(
         zeta,
         overrides,
         param_overrides,
+        None,
         None,
         None,
     )
@@ -1211,7 +1213,49 @@ pub fn forward_eval_reaches_with_dams<I: Backend>(
     dams: &mut crate::training::release_eval::DamClampSums,
     stage: Option<&mut StageEvalState>,
 ) -> Tensor<I, 2> {
-    forward_eval_core(cfg, tensors, head, device, carry_state, zeta, None, None, Some(dams), stage)
+    forward_eval_core(
+        cfg,
+        tensors,
+        head,
+        device,
+        carry_state,
+        zeta,
+        None,
+        None,
+        Some(dams),
+        stage,
+        None,
+    )
+}
+
+/// Same as [`forward_eval_reaches_with_dams`], reusing precomputed static KAN
+/// head outputs across eval chunks so `KanHead::forward_ieee_f32` runs once per
+/// eval instead of once per chunk.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn forward_eval_reaches_with_dams_cached<I: Backend>(
+    cfg: &Config,
+    tensors: &RoutingTensors<I>,
+    head: &KanHead<I>,
+    device: &I::Device,
+    carry_state: bool,
+    zeta: Option<&mut ZetaSums<I>>,
+    dams: &mut crate::training::release_eval::DamClampSums,
+    stage: Option<&mut StageEvalState>,
+    precomputed_params: Option<&std::collections::HashMap<String, Tensor<I, 1>>>,
+) -> Tensor<I, 2> {
+    forward_eval_core(
+        cfg,
+        tensors,
+        head,
+        device,
+        carry_state,
+        zeta,
+        None,
+        None,
+        Some(dams),
+        stage,
+        precomputed_params,
+    )
 }
 
 /// Shared body of `forward_eval` and `forward_eval_reaches`. Returns
@@ -1229,12 +1273,17 @@ fn forward_eval_core<I: Backend>(
     param_overrides: Option<&RoutingParamOverride>,
     dams: Option<&mut crate::training::release_eval::DamClampSums>,
     stage: Option<&mut StageEvalState>,
+    precomputed_params: Option<&std::collections::HashMap<String, Tensor<I, 1>>>,
 ) -> Tensor<I, 2> {
     let n_active = tensors.adjacency.n;
     // Parent → sub-reach gather, before the overrides below: `RoutingParamOverride`
     // and `LeakanceOverride` are both sized to the routing network.
+    let raw_params = match precomputed_params {
+        Some(p) => p.clone(),
+        None => head.forward_ieee_f32(tensors.spatial_attributes.clone()),
+    };
     let params_map = gather_params_to_subreaches(
-        head.forward(tensors.spatial_attributes.clone()),
+        raw_params,
         tensors.adjacency.parent_offset.as_ref(),
         n_active,
         device,

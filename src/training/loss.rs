@@ -60,8 +60,17 @@ pub fn tau_trim_and_downsample<B: Backend>(
         "trimmed window too short: T_trimmed={t_trimmed}, T_days={t_days}"
     );
 
-    let device = predictions_hourly.device();
     let sliced = predictions_hourly.slice([0..g, start..end]); // (G, L)
+    // Direct block mean avoids two GPU issues: CUDA matmul downcasts f32 to
+    // TF32 (~2.4e-4 error on 1/24), and the dense [M, L] weight matrix wastes
+    // gigabytes on long evals.
+    if t_trimmed == t_days * 24 {
+        return sliced
+            .reshape([g, t_days, 24])
+            .mean_dim(2)
+            .reshape([g, t_days]);
+    }
+    let device = sliced.device();
     let weights = area_pool_weights::<B>(t_trimmed, t_days, &device); // (M, L)
     // (G, L) @ (L, M) = (G, M)
     sliced.matmul(weights.transpose())
