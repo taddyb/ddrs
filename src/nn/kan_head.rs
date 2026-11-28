@@ -475,6 +475,83 @@ impl<B: Backend> KanHead<B> {
         out
     }
 
+    /// Run `forward` in IEEE-754 f32 without TF32 tensor-core downcast.
+    ///
+    /// `cubek-matmul` silently downcasts f32 matmuls to TF32 (10-bit mantissa)
+    /// on CUDA Tensor Cores, shifting `n` by up to `3.7e-3` relative to
+    /// CPU/DDR. Calls `self.forward` directly on `NdArray<f32>`; on other
+    /// backends it mirrors weights and inputs to `NdArray<f32>` in full f32
+    /// and uploads each `[N]` output back to the input device.
+    pub fn forward_ieee_f32(&self, inputs: Tensor<B, 2>) -> HashMap<String, Tensor<B, 1>> {
+        type CpuB = burn::backend::NdArray<f32>;
+        if std::any::TypeId::of::<B>() == std::any::TypeId::of::<CpuB>() {
+            return self.forward(inputs);
+        }
+
+        let out_device = inputs.device();
+        let cpu_dev = <CpuB as burn::tensor::backend::BackendTypes>::Device::default();
+
+        let to_cpu_2 = |t: Tensor<B, 2>| -> Tensor<CpuB, 2> {
+            Tensor::<CpuB, 2>::from_data(t.into_data(), &cpu_dev)
+        };
+        let to_cpu_3 = |t: Tensor<B, 3>| -> Tensor<CpuB, 3> {
+            Tensor::<CpuB, 3>::from_data(t.into_data(), &cpu_dev)
+        };
+        let to_cpu_1 = |t: Tensor<B, 1>| -> Tensor<CpuB, 1> {
+            Tensor::<CpuB, 1>::from_data(t.into_data(), &cpu_dev)
+        };
+
+        let mirror_linear = |lin: &Linear<B>| -> Linear<CpuB> {
+            Linear {
+                weight: burn::module::Param::from_tensor(to_cpu_2(lin.weight.val())),
+                bias: lin
+                    .bias
+                    .as_ref()
+                    .map(|b| burn::module::Param::from_tensor(to_cpu_1(b.val()))),
+            }
+        };
+
+        let mirror_kan = |kl: &KanLayer<B>| -> KanLayer<CpuB> {
+            KanLayer {
+                grid: burn::module::Param::from_tensor(to_cpu_2(kl.grid.val())),
+                coef: burn::module::Param::from_tensor(to_cpu_3(kl.coef.val())),
+                scale_base: burn::module::Param::from_tensor(to_cpu_2(kl.scale_base.val())),
+                scale_sp: burn::module::Param::from_tensor(to_cpu_2(kl.scale_sp.val())),
+                mask: burn::module::Param::from_tensor(to_cpu_2(kl.mask.val())),
+                k: kl.k,
+            }
+        };
+
+        let mirror_trunk = |tr: &Trunk<B>| -> Trunk<CpuB> {
+            Trunk {
+                input: mirror_linear(&tr.input),
+                hidden: tr.hidden.iter().map(mirror_kan).collect(),
+                output: mirror_linear(&tr.output),
+                input_kan: tr.input_kan.as_ref().map(mirror_kan),
+                output_kan: tr.output_kan.as_ref().map(mirror_kan),
+            }
+        };
+
+        let cpu_head: KanHead<CpuB> = KanHead {
+            input: mirror_linear(&self.input),
+            hidden: self.hidden.iter().map(mirror_kan).collect(),
+            output: mirror_linear(&self.output),
+            learnable_parameters: self.learnable_parameters.clone(),
+            disagg: None,
+            input_kan: self.input_kan.as_ref().map(mirror_kan),
+            output_kan: self.output_kan.as_ref().map(mirror_kan),
+            extra: self.extra.iter().map(mirror_trunk).collect(),
+        };
+
+        let cpu_inputs = to_cpu_2(inputs);
+        let cpu_out = cpu_head.forward(cpu_inputs);
+
+        cpu_out
+            .into_iter()
+            .map(|(k, v)| (k, Tensor::<B, 1>::from_data(v.into_data(), &out_device)))
+            .collect()
+    }
+
     /// Trunk activations `h` for group 0: attributes `[N, F]` -> `[N, H]`,
     /// i.e. everything up to but excluding the read-out layer.
     ///

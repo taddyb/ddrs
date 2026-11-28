@@ -155,6 +155,28 @@ pub fn evaluate<I: Backend>(
     let mut stage_state = crate::training::forward::StageEvalState::default();
     let stage_on = cfg.stage_routing_on();
 
+    // Static network attributes do not change across eval chunks. Run the KAN
+    // head once in IEEE f32 before the chunk loop so CUDA eval avoids both TF32
+    // drift and 366 redundant host evaluations.
+    let cached_kan_params = match &params {
+        EvalParams::KanHead(head) => {
+            let (n_rows, n_cols) = probe_batch.spatial_attributes_normalized.dim();
+            let attrs = burn::tensor::Tensor::<I, 2>::from_data(
+                burn::tensor::TensorData::new(
+                    probe_batch
+                        .spatial_attributes_normalized
+                        .iter()
+                        .copied()
+                        .collect(),
+                    [n_rows, n_cols],
+                ),
+                device,
+            );
+            Some(head.forward_ieee_f32(attrs))
+        }
+        EvalParams::Frozen(_) => None,
+    };
+
     // Helper: dispatch the forward based on EvalParams.
     //
     // Returns `(gauge_predictions, Option<per_reach_final_col>)`:
@@ -209,16 +231,18 @@ pub fn evaluate<I: Backend>(
                 // forward_eval_reaches returns per-reach (n_reaches, chunk_hours).
                 // Capture the final column for cross-chunk state injection before
                 // scatter-adding to gauge predictions.
-                let runoff_reaches = crate::training::forward::forward_eval_reaches_with_dams::<I>(
-                    cfg,
-                    &tensors,
-                    head,
-                    device,
-                    false,
-                    Some(&mut zeta_sums),
-                    &mut dam_clamp,
-                    stage_on.then_some(&mut stage_state),
-                );
+                let runoff_reaches =
+                    crate::training::forward::forward_eval_reaches_with_dams_cached::<I>(
+                        cfg,
+                        &tensors,
+                        head,
+                        device,
+                        false,
+                        Some(&mut zeta_sums),
+                        &mut dam_clamp,
+                        stage_on.then_some(&mut stage_state),
+                        cached_kan_params.as_ref(),
+                    );
                 let [n_reaches, chunk_hours] = runoff_reaches.dims();
                 let final_col: Vec<f32> = runoff_reaches
                     .clone()
