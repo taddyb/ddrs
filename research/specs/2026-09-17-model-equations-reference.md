@@ -1404,9 +1404,10 @@ $$
 The old shipped value 3 is $\tau_{\mathrm{new}} = -8$; the old measured optimum
 20 is $\tau_{\mathrm{new}} = 9$. **`params.tau` is a `u32` asserted to lie in
 $[0, 24)$, so $\tau_{\mathrm{new}} = -8$ is unrepresentable.** The default is
-still `tau: 3` (`src/config.rs::Params::default`), and under the new
-convention that denotes a different shift than the legacy `tau: 3` did. Any config carrying
-`tau: 3` inherited from before 2026-08-08 is therefore silently reinterpreted;
+`tau: 9` (`src/config.rs::Params::default`), the measured optimum, and it
+matches the YAML loader default when `tau` is absent. A config carrying an
+explicit `tau: 3` from before 2026-08-08 is still silently reinterpreted under
+the new convention;
 `config/experiments/gridded_conus.yaml` carries the migrated `tau: 9`.
 DDR-Python's `compute_daily_runoff` still uses the legacy form. Total trim is
 24 h under both conventions, so $T_{\mathrm{days}}$ is unchanged and a
@@ -1850,15 +1851,18 @@ related $\mathrm{d}A/\mathrm{d}d$ gap and calls it "up to 11 %", so the fact is
 known in the test suite but the geometry docstring still reads as if the
 inversion were self-consistent with the trapezoid.
 
-### 12.7 `params.tau` default is stale relative to its own convention
+### 12.7 `params.tau` default (resolved)
 
-`src/config.rs::Params::default` sets `tau: 3`. Under the 2026-08-08 convention
-documented on `src/training/loss.rs::tau_trim_and_downsample`, the legacy
-shipped value 3 maps to $\tau_{\mathrm{new}} = -8$ (equation 82), which a `u32`
-asserted into $[0, 24)$ cannot express. So the default is not the migrated
-legacy behaviour, and it is not the measured optimum either (legacy 20, new 9).
-Only `config/experiments/gridded_conus.yaml` carries the migrated `tau: 9`;
-`config/merit_training.yaml` sets no `tau` and therefore inherits 3.
+`src/config.rs::Params::default` previously set `tau: 3`, while the YAML loader
+(`From<ParamsRaw>`) defaulted an absent key to 9. Under the 2026-08-08
+convention documented on `src/training/loss.rs::tau_trim_and_downsample`, the
+legacy shipped value 3 maps to $\tau_{\mathrm{new}} = -8$ (equation 82), which
+a `u32` asserted into $[0, 24)$ cannot express. This is fixed:
+`Params::default().tau` is now `9` (the measured optimum, legacy 20), and the
+loader keeps that default when `tau` is absent. `config/merit_training.yaml`
+sets no `tau`; it gets 9 through the loader (an earlier version of this note
+wrongly said it inherited 3). `config/experiments/gridded_conus.yaml` also
+carries `tau: 9`. A test, `tau_default_is_nine`, guards both paths.
 
 ### 12.8 `experiment.learning_rate` is documented as inert for AdaDelta but is applied
 
