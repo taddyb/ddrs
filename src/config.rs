@@ -1449,7 +1449,7 @@ impl Default for Params {
             log_space_parameters: vec!["p_spatial".to_string()],
             defaults,
             attribute_minimums: AttributeMinimums::default(),
-            tau: 3,
+            tau: 9,
             sparse_solver: SparseSolver::default(),
             use_cuda_graphs: false,
             use_leakance: false,
@@ -1576,10 +1576,13 @@ impl From<ParamsRaw> for Params {
         }
         // 2026-08-08 convention: tau = hours the routed output is advanced
         // before daily scoring (0 = day-aligned; dMC-Juniata sign). Default 9
-        // = the measured CONUS optimum (old-convention 20; findings §5g).
+        // (`Params::default().tau`) = the measured CONUS optimum
+        // (old-convention 20; findings §5g). An absent key keeps that default.
         // Pre-2026-08-08 configs' tau values are on the OLD scale (old = new
         // + 11) and must not be reused verbatim.
-        p.tau = r.tau.unwrap_or(9);
+        if let Some(t) = r.tau {
+            p.tau = t;
+        }
         assert!(p.tau < 24, "params.tau must be in [0, 24) hours; got {}", p.tau);
         p.sparse_solver = match r.sparse_solver.as_deref() {
             Some("cuda") | Some("CUDA") => SparseSolver::Cuda,
@@ -2924,6 +2927,12 @@ mod tests {
         assert_eq!(cfg.mode, "training");
         assert_eq!(cfg.workflow, Some(Workflow::TrainAndTest));
         assert_eq!(cfg.device, 0);
+    }
+
+    #[test]
+    fn tau_default_is_nine() {
+        assert_eq!(Params::default().tau, 9);
+        assert_eq!(Config::default().params.tau, 9);
     }
 
     #[test]
